@@ -138,11 +138,13 @@ test("getMentionableAgentPubkeys: keeps managed agents and shared relay agents",
 
 test("isAgentIdentityInManagedList: keeps people and only current managed agent identities", () => {
   const managedAgentPubkeys = new Set([PUB_A]);
+  const mentionableAgentPubkeys = new Set();
 
   assert.equal(
     isAgentIdentityInManagedList(
       { isAgent: false, pubkey: PUB_B },
       managedAgentPubkeys,
+      mentionableAgentPubkeys,
     ),
     true,
   );
@@ -150,6 +152,7 @@ test("isAgentIdentityInManagedList: keeps people and only current managed agent 
     isAgentIdentityInManagedList(
       { isAgent: true, pubkey: PUB_A.toUpperCase() },
       managedAgentPubkeys,
+      mentionableAgentPubkeys,
     ),
     true,
   );
@@ -157,8 +160,45 @@ test("isAgentIdentityInManagedList: keeps people and only current managed agent 
     isAgentIdentityInManagedList(
       { isAgent: true, pubkey: PUB_B },
       managedAgentPubkeys,
+      mentionableAgentPubkeys,
     ),
     false,
+  );
+});
+
+test("isAgentIdentityInManagedList: admits invocable relay agents via the mentionable set", () => {
+  const managedAgentPubkeys = new Set([PUB_A]);
+  // PUB_B is a box-run relay-directory agent: shared with the viewer (so it is
+  // invocable and lands in the mentionable set) but absent from the viewer's
+  // local managed list.
+  const mentionableAgentPubkeys = new Set([PUB_A, PUB_B]);
+
+  // (a) isAgent, in the mentionable-but-not-managed set => admitted.
+  assert.equal(
+    isAgentIdentityInManagedList(
+      { isAgent: true, pubkey: PUB_B.toUpperCase() },
+      managedAgentPubkeys,
+      mentionableAgentPubkeys,
+    ),
+    true,
+  );
+  // (b) isAgent, in neither set => dropped.
+  assert.equal(
+    isAgentIdentityInManagedList(
+      { isAgent: true, pubkey: PUB_C },
+      managedAgentPubkeys,
+      mentionableAgentPubkeys,
+    ),
+    false,
+  );
+  // (c) non-agent => unaffected, always admitted.
+  assert.equal(
+    isAgentIdentityInManagedList(
+      { isAgent: false, pubkey: PUB_C },
+      managedAgentPubkeys,
+      mentionableAgentPubkeys,
+    ),
+    true,
   );
 });
 
