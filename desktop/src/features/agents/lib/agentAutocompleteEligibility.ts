@@ -54,40 +54,13 @@ export function getMentionableAgentPubkeys({
   return pubkeys;
 }
 
-/**
- * Gate for agent identities surfaced in mention autocomplete and the
- * add-members picker. Non-agent candidates always pass. An agent candidate is
- * admitted when its normalized pubkey is reachable by the viewer through
- * EITHER of two paths:
- *
- * 1. `managedAgentPubkeys` — agents the viewer manages locally. This is the
- *    original #2149 gate: a bare kind:0 owner-auth badge (`isAgent === true`)
- *    must not, on its own, surface an agent the viewer has no relationship to.
- * 2. `mentionableAgentPubkeys` — agents the viewer can actually invoke: the
- *    locally-managed set unioned with relay-directory (kind:10100) agents
- *    shared with the viewer (`respond_to: "anyone"` in a shared channel, or an
- *    allowlist that includes the viewer). See `getMentionableAgentPubkeys`.
- *
- * Path 2 exists for box-run resident agents: NIP-OA-badged agents that live on
- * a shared relay and publish a proper directory card. They are never in any
- * single viewer's local managed list, yet they are legitimately invocable and
- * must stay visible to mention and add. Without this path #2149 drops them
- * purely because they are flagged `isAgent` and absent from the local managed
- * list. Admitting via either set preserves #2149's intent (a bare agent badge
- * still is not enough) while restoring reachable directory agents.
- */
 export function isAgentIdentityInManagedList(
   candidate: { isAgent?: boolean; pubkey: string },
   managedAgentPubkeys: ReadonlySet<string>,
-  mentionableAgentPubkeys: ReadonlySet<string>,
 ) {
-  if (candidate.isAgent !== true) {
-    return true;
-  }
-  const normalized = normalizePubkey(candidate.pubkey);
   return (
-    managedAgentPubkeys.has(normalized) ||
-    mentionableAgentPubkeys.has(normalized)
+    candidate.isAgent !== true ||
+    managedAgentPubkeys.has(normalizePubkey(candidate.pubkey))
   );
 }
 

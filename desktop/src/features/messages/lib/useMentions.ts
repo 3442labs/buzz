@@ -188,28 +188,35 @@ export function useMentions(
       ),
     [relayAgentsQuery.data],
   );
+  const sharedChannelIds = React.useMemo(
+    () => getSharedChannelIds(channelsQuery.data),
+    [channelsQuery.data],
+  );
   const mentionableAgentPubkeys = React.useMemo(
     () =>
       getMentionableAgentPubkeys({
         currentPubkey,
         managedAgentPubkeys,
         relayAgents: relayAgentsQuery.data,
-        sharedChannelIds: getSharedChannelIds(channelsQuery.data),
+        sharedChannelIds,
       }),
     [
       currentPubkey,
       managedAgentPubkeys,
       relayAgentsQuery.data,
-      channelsQuery.data,
+      sharedChannelIds,
     ],
   );
   const personaNameByPubkey = React.useMemo(() => {
+    const agents = managedAgentsQuery.data ?? [];
     const personas = personasQuery.data ?? [];
     const personaById = new Map(personas.map((p) => [p.id, p.displayName]));
     const lookup = new Map<string, string>();
-    for (const agent of managedAgentsQuery.data ?? []) {
-      const name = agent.personaId && personaById.get(agent.personaId);
-      if (name) lookup.set(normalizePubkey(agent.pubkey), name);
+    for (const agent of agents) {
+      if (agent.personaId) {
+        const name = personaById.get(agent.personaId);
+        if (name) lookup.set(normalizePubkey(agent.pubkey), name);
+      }
     }
     return lookup;
   }, [managedAgentsQuery.data, personasQuery.data]);
@@ -239,13 +246,7 @@ export function useMentions(
       if (isArchivedDiscovery(pubkey)) {
         return;
       }
-      if (
-        !isAgentIdentityInManagedList(
-          candidate,
-          managedAgentPubkeys,
-          mentionableAgentPubkeys,
-        )
-      ) {
+      if (!isAgentIdentityInManagedList(candidate, managedAgentPubkeys)) {
         return;
       }
       if (
