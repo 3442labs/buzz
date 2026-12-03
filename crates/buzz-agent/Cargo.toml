@@ -30,6 +30,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 reqwest = { workspace = true, features = ["json", "rustls", "form"] }
+# Explicit rustls dep to pin the aws-lc-rs CryptoProvider (PQ hybrid
+# X25519MLKEM768) for reqwest at startup. See buzz-agent::run().
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rmcp = { version = "1", default-features = false, features = ["client", "transport-child-process"] }
 arc-swap = "1"
 getrandom = "0.4"
