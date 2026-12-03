@@ -397,6 +397,82 @@ fn parse_optional_bool(name: &str) -> Result<bool, ConfigError> {
     parse_bool(name, false)
 }
 
+/// Returns `true` when a Postgres URL requests certificate- and hostname-verified
+/// TLS (`sslmode=verify-full`, or sqlx's `ssl-mode=verify-full` alias).
+fn postgres_url_verifies_tls(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.query_pairs().any(|(key, value)| {
+        matches!(key.as_ref(), "sslmode" | "ssl-mode") && value.eq_ignore_ascii_case("verify-full")
+    })
+}
+
+/// Returns `true` when a Redis URL uses TLS (`rediss://`).
+fn redis_url_uses_tls(raw: &str) -> bool {
+    raw.trim_start()
+        .get(..9)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("rediss://"))
+}
+
+/// Returns `true` when the URL host is a loopback address or `localhost`.
+fn url_host_is_loopback(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    // postgres:// and redis:// are non-special schemes, so the url crate keeps
+    // their host opaque; parse IP literals ourselves.
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Validates that backend connections (Postgres writer/reader, Redis) use
+/// verified TLS. With `require` set (`BUZZ_REQUIRE_BACKEND_TLS=true`), any
+/// non-compliant URL is a startup error (fail closed). Otherwise a warning is
+/// logged for non-loopback plaintext/unverified backends.
+///
+/// Error messages never include the URL itself (it may carry credentials).
+fn validate_backend_tls(
+    database_url: &str,
+    read_database_url: Option<&str>,
+    redis_url: &str,
+    require: bool,
+) -> Result<(), ConfigError> {
+    let mut problems = Vec::new();
+    for (name, value) in [
+        ("DATABASE_URL", Some(database_url)),
+        ("READ_DATABASE_URL", read_database_url),
+    ] {
+        let Some(value) = value else { continue };
+        if !postgres_url_verifies_tls(value) && (require || !url_host_is_loopback(value)) {
+            problems.push(format!("{name} must set sslmode=verify-full"));
+        }
+    }
+    if !redis_url_uses_tls(redis_url) && (require || !url_host_is_loopback(redis_url)) {
+        problems.push("REDIS_URL must use the rediss:// (TLS) scheme".to_string());
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let summary = problems.join("; ");
+    if require {
+        return Err(ConfigError::InvalidValue(format!(
+            "BUZZ_REQUIRE_BACKEND_TLS is enabled: {summary}"
+        )));
+    }
+    warn!(
+        "backend connections are not using verified TLS ({summary}). Set \
+         BUZZ_REQUIRE_BACKEND_TLS=true in production to refuse to start in this state."
+    );
+    Ok(())
+}
+
 fn ensure_git_repo_path(
     raw: impl Into<std::path::PathBuf>,
 ) -> Result<std::path::PathBuf, ConfigError> {
@@ -455,6 +531,13 @@ impl Config {
 
         let redis_url =
             std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:6379".to_string());
+
+        validate_backend_tls(
+            &database_url,
+            read_database_url.as_deref(),
+            &redis_url,
+            parse_optional_bool("BUZZ_REQUIRE_BACKEND_TLS")?,
+        )?;
 
         let redis_pool_size = std::env::var("BUZZ_REDIS_POOL_SIZE")
             .ok()
@@ -996,6 +1079,68 @@ mod tests {
     // Parallel env-var mutation causes `defaults_are_valid` to see the invalid
     // value set by `invalid_bind_addr_returns_error`, causing a flaky failure.
     static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn backend_tls_url_classification() {
+        assert!(postgres_url_verifies_tls(
+            "postgres://u:p@db.example.com:5432/buzz?sslmode=verify-full"
+        ));
+        assert!(postgres_url_verifies_tls(
+            "postgres://u:p@db.example.com/buzz?ssl-mode=VERIFY-FULL&x=1"
+        ));
+        assert!(!postgres_url_verifies_tls(
+            "postgres://u:p@db.example.com/buzz?sslmode=require"
+        ));
+        assert!(!postgres_url_verifies_tls(
+            "postgres://u:p@db.example.com/buzz"
+        ));
+        assert!(redis_url_uses_tls("rediss://:p@cache.example.com:6379"));
+        assert!(!redis_url_uses_tls("redis://:p@cache.example.com:6379"));
+        assert!(url_host_is_loopback("postgres://u:p@localhost:5432/buzz"));
+        assert!(url_host_is_loopback("redis://127.0.0.1:6379"));
+        assert!(url_host_is_loopback("redis://[::1]:6379"));
+        assert!(!url_host_is_loopback("redis://redis:6379"));
+    }
+
+    #[test]
+    fn backend_tls_required_fails_closed() {
+        let ok_db = "postgres://u:p@db.example.com/buzz?sslmode=verify-full";
+        let ok_redis = "rediss://cache.example.com:6379";
+        assert!(validate_backend_tls(ok_db, Some(ok_db), ok_redis, true).is_ok());
+
+        let err = validate_backend_tls(
+            "postgres://u:secret@db.example.com/buzz?sslmode=require",
+            None,
+            ok_redis,
+            true,
+        )
+        .expect_err("sslmode=require must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("DATABASE_URL"));
+        assert!(!msg.contains("secret"), "error must not leak credentials");
+
+        assert!(validate_backend_tls(ok_db, Some("postgres://h/db"), ok_redis, true).is_err());
+        assert!(validate_backend_tls(ok_db, None, "redis://cache:6379", true).is_err());
+        // Required mode applies even to loopback URLs.
+        assert!(validate_backend_tls(
+            "postgres://u:p@localhost/buzz",
+            None,
+            "redis://localhost:6379",
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn backend_tls_not_required_only_warns() {
+        assert!(validate_backend_tls(
+            "postgres://u:p@db.example.com/buzz",
+            None,
+            "redis://cache.example.com:6379",
+            false
+        )
+        .is_ok());
+    }
 
     #[test]
     fn defaults_are_valid() {

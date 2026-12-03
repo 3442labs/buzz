@@ -298,7 +298,10 @@ postgresql:
     enabled: true
     size: 10Gi
 externalPostgresql:
-  url: ""                        # postgres://user:pass@host:5432/db — placeholder example, sadscan:disable np.postgres.1
+  # Production: require verified TLS — postgres://user:pass@host:5432/db?sslmode=verify-full
+  # (sslmode=require does not verify the server certificate). Pair with
+  # BUZZ_REQUIRE_BACKEND_TLS=true in relay.extraEnv to fail closed.
+  url: ""                        # postgres://user:pass@host:5432/db?sslmode=verify-full — placeholder example, sadscan:disable np.postgres.1
 
 # ── Redis ────────────────────────────────────────────────────────────────────
 # Eval-only CloudPirates subchart (standalone). REDIS_URL is composed in the
@@ -313,7 +316,8 @@ redis:
     enabled: true
     size: 4Gi
 externalRedis:
-  url: ""                        # redis://:pass@host:6379
+  # Production: use TLS (rediss://), e.g. ElastiCache in-transit encryption.
+  url: ""                        # rediss://:pass@host:6379
 
 # ── S3 / object storage (media) ──────────────────────────────────────────────
 # Production: point endpoint/bucket at an external S3-compatible service and

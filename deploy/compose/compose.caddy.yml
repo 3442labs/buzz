@@ -3,7 +3,8 @@ services:
     ports: !reset []
 
   caddy:
-    image: caddy:2-alpine
+    # Pinned to >=2.10 (Go 1.24+): offers hybrid X25519MLKEM768 PQ key exchange.
+    image: caddy:2.10-alpine
     depends_on:
       relay:
         condition: service_healthy
