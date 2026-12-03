@@ -121,6 +121,12 @@ fn die(msg: String) -> ! {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Pin aws-lc-rs as the process-level rustls CryptoProvider so every reqwest
+    // client (LLM providers, OAuth, MCP HTTP) offers hybrid X25519MLKEM768
+    // post-quantum key exchange. reqwest honours an installed default; pinning it
+    // explicitly avoids ambiguity when other crates compile ring in as well.
+    // `let _ =`: a multicall host (sprig) may already have installed it.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let args: Vec<String> = std::env::args().collect();
     if matches!(args.get(1).map(String::as_str), Some("auth")) {
         return tokio::runtime::Builder::new_multi_thread()
